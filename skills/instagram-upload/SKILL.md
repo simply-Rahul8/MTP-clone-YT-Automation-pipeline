@@ -40,13 +40,26 @@ It prints `PUBLISHED https://www.instagram.com/reel/<code>/`.
 
 `--container <id>` resumes polling an existing container. Don't request `video_status` on these containers (error 2207065).
 
-**A temporary public URL is a third-party relay. Ask the user before opening one, every time.** A Cloudflare quick tunnel works well; install `cloudflared` yourself from the official releases page (https://github.com/cloudflare/cloudflared/releases) and check its SHA-256 against the digest GitHub shows. Then:
+**A temporary public URL makes the video public for a few minutes. Ask the user before opening one, every time.** Two hosts work:
+
+### Option A (preferred): a GitHub release asset
+
+Meta fetches from GitHub at several MB/s, so it doesn't depend on your home upload speed. It needs the `gh` CLI, logged in.
+
+1. `REPO=<your-github-user>/tmp-reel-<random hex>`, then `gh repo create $REPO --public --add-readme` and `gh release create v1 short.mp4 -R $REPO --title tmp --notes ""`.
+2. Check that `gh release view v1 -R $REPO --json assets` shows the same size and sha256 as your file. The URL uses the uploaded filename (a `#label` does not rename it): `https://github.com/$REPO/releases/download/v1/short.mp4`. `curl -sL -o /dev/null -w "%{http_code} %{speed_download}"` should give 200 at MB/s speeds.
+3. Run `upload_url.py` with that URL, as above.
+4. **Clean up at once:** `gh release delete v1 -R $REPO --yes --cleanup-tag`, then `gh repo delete $REPO --yes`. That needs the `delete_repo` scope (`gh auth refresh -h github.com -s delete_repo`); without it, make the repo private with `gh repo edit $REPO --visibility private --accept-visibility-change-consequences` and tell the user to delete it. Confirm the asset URL returns 404 (a cached 200 can show for a few seconds).
+
+### Option B: a Cloudflare quick tunnel
+
+It serves the file from your PC, so it only works when your upload is fast: below about 600 KB/s Meta times out on a ~44 MB file (error 2207077, or 2207082 with a `ConnectionResetError` in the server log). A Cloudflare quick tunnel is a third-party relay; install `cloudflared` yourself from the official releases page (https://github.com/cloudflare/cloudflared/releases) and check its SHA-256 against the digest GitHub shows. Then:
 
 1. Put ONE copy of the mp4, under a random filename, in a new empty folder with an empty `index.html` (hides the directory listing).
 2. `python -m http.server <port> --bind 127.0.0.1` in that folder, in the background.
 3. `cloudflared tunnel --no-autoupdate --url http://127.0.0.1:<port>` in the background; the `https://….trycloudflare.com` URL is in its log.
-4. Test the speed first: `curl -s -o /dev/null -w "%{speed_download}" <url>/<file>`. Under about 300 KB/s, stop. The free localhost.run relay manages about 2 KB/s, and Meta then gives up with error 2207077.
-5. Run `upload_url.py` as above. A 42 MB file took about 100 s for Meta to fetch over a fast tunnel.
+4. Test the speed first: `curl -s -o /dev/null -w "%{speed_download}" <url>/<file>`. Under about 600 KB/s, stop and use option A. The free localhost.run relay manages about 2 KB/s, and Meta then gives up with error 2207077.
+5. Run `upload_url.py` as above. A 42 MB file took about 100 s for Meta to fetch over an 878 KB/s tunnel.
 6. **Tear down at once:** stop `cloudflared` and the http.server (on Windows, find the server by its command line, since a Git Bash `&` PID is not the Windows PID), delete the folder, and confirm the public URL now fails (HTTP 502).
 
 The cover (`--thumb-offset`) picks a frame, so the frame must already contain any caption text you want on it.

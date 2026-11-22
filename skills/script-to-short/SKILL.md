@@ -96,12 +96,12 @@ If `config.json` is missing or still has the example values, stop and tell the u
      --title "..." --description "..." --tags "..." --category NN
    ```
    If `instagram_account` is set, also post the Reel. **Pick the route by length:** some Meta apps refuse the direct upload above about 32 s (`ProcessingFailedError`, `bytes_transferred: 0`), and a Short is about 57 s. Check yours with a >32 s test early.
-   - **Tear down the tunnel right after publishing:** stop the `cloudflared` and `http.server` processes (match the process name AND its command line, never the command line alone, or you may kill unrelated shells), delete the served folder and check that the public URL now returns an error (502).
+   - **Clean up the public URL right after publishing:** delete the GitHub release and temporary repo, or for a tunnel stop the `cloudflared` and `http.server` processes (match the process name AND its command line, never the command line alone, or you may kill unrelated shells), delete the served folder and check that the public URL now returns an error (502).
    - **Up to ~30 s, or if your app accepts longer files: direct upload** (in the background when `--at` is in the future):
      ```bash
      $IG short.mp4 --account <instagram_account> --caption-file reels/<date>-<slug>.txt --thumb-offset <t ms> [--at <publish_at>]
      ```
-   - **Longer videos, when the direct upload fails: the `video_url` route** with `$REPO/skills/instagram-upload/scripts/upload_url.py` through a temporary Cloudflare quick tunnel. A tunnel is a third-party relay, so **ask the user first, every time**, whatever `auto_publish` says. The full recipe (serve one randomly named copy, test the tunnel speed, publish, tear everything down) is in instagram-upload's SKILL.md.
+   - **Longer videos, when the direct upload fails: the `video_url` route** with `$REPO/skills/instagram-upload/scripts/upload_url.py` from a temporary public URL: a GitHub release asset on a temporary repo first (fast, independent of your upload speed), a Cloudflare quick tunnel as the fallback (needs about 600 KB/s or more of upload). Either makes the file public for a few minutes, so **ask the user first, every time**, whatever `auto_publish` says. Both recipes (host one copy, check it, publish, clean up) are in instagram-upload's SKILL.md.
    - **Never post a shrunken or lower-quality copy as a fallback** (for example through instagram.com with a file squeezed under a browser tool's upload cap). If no route can publish the full-quality file, stop and give the user the files to post from their phone.
    - **Redo of a published video:** always ask first. The uploaders can't delete, so a redo leaves a duplicate the user must remove by hand.
    - **Missing login, wrong channel or wrong account:** stop and tell the user. Never upload anywhere else.
