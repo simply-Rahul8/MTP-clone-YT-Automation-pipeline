@@ -17,7 +17,12 @@ Screenplay markup. Tags other than pause/tone split the speech, so put them at s
   [sfx whoosh boom ...]           sound(s) at the next sentence (a riser ends there); names in sound.SFX
   [drop]                          music cuts out in the gap before the next sentence, slams back with a boom
   *word*                          emphasis: giant tilted caption, camera punch-in until the sentence ends
-  shot extras: side=left|right (face on a third), lens=tele (isolate: bigger, softer set), focus=pull (rack focus in)"""
+  shot extras: side=left|right (face on a third), lens=tele (isolate: bigger, softer set), focus=pull (rack focus in)
+  broll=<file>@<start>[@<crop centre 0..1>[@<seconds>]][@left|right],...   real footage fills the top of the frame for this shot
+                                  (clips chain; the last one fills the rest; paths are relative to the script), the
+                                  talking avatar shrinks into a card on the side with fewer faces (OpenCV), sliding when people move;
+                                  pip=left|right pins the card; label with --broll-credit (credit=off: no label on
+                                  that shot, e.g. an illustration that isn't the credited footage)"""
 import argparse, asyncio, bisect, json, math, re, shutil, subprocess, sys, wave
 from pathlib import Path
 
@@ -43,7 +48,9 @@ FACE_SHARE = {"wide": 0, "med": 0.3, "cu": 0.55, "ecu": 0.85}  # face width as a
 FACE_DROP = {"wide": 0, "med": 0.9, "cu": 0.2, "ecu": 0.05}    # frame centre below the face centre, in face widths
 ASPECTS = {"9:16": 9 / 16, "4:5": 4 / 5, "1:1": 1.0, "4:3": 4 / 3, "2.39": 2.39}
 TRANSITIONS = {"cut", "whip", "zoom", "glitch", "fade"}
-PER_SHOT = {"move": None, "tilt": 0.0, "in": "cut", "side": "center", "lens": "normal", "focus": "none"}
+PER_SHOT = {"move": None, "tilt": 0.0, "in": "cut", "side": "center", "lens": "normal", "focus": "none", "broll": None, "pip": "auto", "credit": None}
+BROLL_H = 1290                       # footage block height; captions stay below it
+CARD_W, CARD_H, CARD_Y = 400, 540, 720  # the avatar card inside the footage block
 REPO = Path(__file__).resolve().parents[3]
 # install.py unpacks Rhubarb into <repo>/tools/rhubarb; a system-wide install on PATH also works
 RHUBARB = Path(next((str(p) for p in REPO.glob("tools/rhubarb/*/rhubarb*") if p.stem == "rhubarb"), None) or shutil.which("rhubarb") or "rhubarb-missing")
@@ -228,7 +235,8 @@ def plan(segs, cuts, poses, bgs):
                 kv = dict(x.split("=", 1) for x in args)
                 base = {**base, **{key: kv[key] for key in base if key in kv}}
                 shots.append({**base, "move": kv.get("move"), "tilt": float(kv.get("tilt", 0)), "in": kv.get("in", "cut"),
-                              "side": kv.get("side", "center"), "lens": kv.get("lens", "normal"), "focus": kv.get("focus", "none"), "t": seg["t"]})
+                              "side": kv.get("side", "center"), "lens": kv.get("lens", "normal"), "focus": kv.get("focus", "none"),
+                              "broll": kv.get("broll"), "pip": kv.get("pip", "auto"), "credit": kv.get("credit"), "t": seg["t"]})
                 bad = set(kv) - set(shots[-1])
             elif name == "sfx":
                 events += [(seg["t"], s) for s in args]
@@ -247,7 +255,8 @@ def plan(segs, cuts, poses, bgs):
     for i, s in enumerate(shots):
         checks = {"frame": s["frame"] in FACE_SHARE, "move": s["move"] in FACE_SHARE or s["move"] is None, "pose": s["pose"] in poses,
                   "bg": s["bg"] in bgs, "aspect": s["aspect"] in ASPECTS, "in": s["in"] in TRANSITIONS, "look": s["look"] in ("clean", "cam"),
-                  "side": s["side"] in ("center", "left", "right"), "lens": s["lens"] in ("normal", "tele"), "focus": s["focus"] in ("none", "pull")}
+                  "side": s["side"] in ("center", "left", "right"), "lens": s["lens"] in ("normal", "tele"), "focus": s["focus"] in ("none", "pull"),
+                  "pip": s["pip"] in ("auto", "left", "right")}
         bad = [f"{k}={s[k]}" for k, ok in checks.items() if not ok]
         if bad:
             sys.exit(f"shot {i} at {s['t']:.1f}s: unknown {', '.join(bad)}; poses {sorted(poses)}, backgrounds {sorted(bgs)}")
@@ -297,6 +306,105 @@ def crop(img, cx, cy, z, resample=Image.BILINEAR):
 def smear(frame, k, kv=1):
     """Cheap motion blur: shrink and re-grow (k horizontal, kv vertical)."""
     return frame.resize((max(1, W // k), max(1, H // kv)), Image.BILINEAR).resize((W, H), Image.BILINEAR)
+
+
+def broll_items(spec, base, dur):
+    """broll=a.mp4@3@0.58@1.6@left,b.mp4@95@0.3@right -> [(path, start, crop centre, seconds, card side or None)]
+    filling dur exactly; numbers in order start, centre, seconds; left/right pins the avatar card for that clip"""
+    items, left, parts = [], dur, spec.split(",")
+    for i, part in enumerate(parts):
+        f, *rest = part.split("@")
+        side = next((x for x in rest if x in ("left", "right")), None)
+        nums = [float(x) for x in rest if x not in ("left", "right")]
+        start, centre = nums[0] if nums else 0.0, nums[1] if len(nums) > 1 else 0.5
+        n = left if i == len(parts) - 1 or len(nums) < 3 else min(nums[2], left)  # the last clip fills the shot
+        p = (base / f).resolve()
+        if not p.exists():
+            sys.exit(f"broll file not found: {p}")
+        if n > 0:
+            items.append((p, start, centre, n, side))
+            left -= n
+    return items
+
+
+def broll_proc(items, out_w, out_h, layout):
+    """One ffmpeg chaining the clips -> raw rgb24 (layout) or gray (motion) frames on stdout"""
+    args, fc = [ffmpeg(), "-v", "error"], []
+    for k, (p, ss, c, n, _) in enumerate(items):
+        args += ["-ss", f"{ss}", "-t", f"{n:.3f}", "-i", str(p)]
+        sw = round(1920 * BROLL_H / 1080)  # 16:9 source scaled to the block height
+        x = min(max(round(c * sw - W / 2), 0), sw - W)
+        # 2026-12-24: fps before setpts dropped 3-5 frames per seeked clip, so chained cuts landed up to 0.6 s early;
+        # zero the clock first, then pad and trim to the exact frame count
+        head = f"setpts=PTS-STARTPTS,fps={FPS},tpad=stop_mode=clone:stop_duration=1,trim=end_frame={round(n * FPS)}"
+        top = f"scale={sw}:{BROLL_H},crop={W}:{BROLL_H}:{x}:0,setsar=1"
+        if layout:
+            bw = round(1920 * H / 1080)
+            bx = min(max(round(c * bw - W / 2), 0), bw - W)
+            fc.append(f"[{k}:v]{head},split[a{k}][b{k}];[a{k}]{top}[t{k}];[b{k}]scale={bw}:{H},crop={W}:{H}:{bx}:0,setsar=1,"
+                      f"boxblur=30:2,eq=brightness=-0.22[g{k}];[g{k}][t{k}]overlay=0:0,"
+                      f"drawbox=y={BROLL_H - 4}:w={W}:h=4:color=white@0.9:t=fill[p{k}]")
+        else:
+            fc.append(f"[{k}:v]{head},{top},scale={out_w}:{out_h}[p{k}]")
+    fc.append("".join(f"[p{k}]" for k in range(len(items))) + f"concat=n={len(items)}:v=1:a=0[v]")
+    return subprocess.Popen(args + ["-filter_complex", ";".join(fc), "-map", "[v]", "-f", "rawvideo",
+                                    "-pix_fmt", "rgb24", "-"], stdout=subprocess.PIPE)
+
+
+def pip_track(left, right, mode="auto", hold=36, margin=0.25, sides=None):
+    """Card x per frame, an eased slide between the sides. sides: the side per frame when the screenplay pins it;
+    otherwise the card sits where there are fewer faces and only switches when the other side has been emptier by
+    `margin` for half a second and the card has stayed `hold` frames."""
+    xs = {"left": 24, "right": W - 24 - CARD_W}
+    if sides is None and mode != "auto":
+        sides = [mode] * len(left)
+    if sides is None:
+        k = np.ones(FPS) / FPS  # one-second smoothing
+        l, r = np.convolve(left, k, "same"), np.convolve(right, k, "same")
+        side, sides, since, calm = "left" if l[:FPS].sum() <= r[:FPS].sum() else "right", [], 0, 0
+        for a, b in zip(l, r):
+            mine, other = (a, b) if side == "left" else (b, a)
+            calm = calm + 1 if other < mine * (1 - margin) else 0
+            since += 1
+            if calm >= FPS // 2 and since >= hold:
+                side, since, calm = ("right" if side == "left" else "left"), 0, 0
+            sides.append(side)
+    out, x = [], xs[sides[0]]
+    for sd in sides:
+        x += (xs[sd] - x) * 0.2
+        out.append(x)
+    return out
+
+
+def broll_people(items, step=3):
+    """Face area (OpenCV's frontal-face detector) on the left and right halves of the footage block, per frame.
+    Frame differencing was fooled by a flying red cloth and skin tones by a beige wall (2026-12-23)."""
+    import cv2  # opencv-python-headless in the render venv
+    det = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+    gw, gh = 360, 430
+    proc = broll_proc(items, gw, gh, False)
+    raw = proc.stdout.read()
+    proc.wait()
+    fr = np.frombuffer(raw, np.uint8)[: len(raw) // (gw * gh * 3) * gw * gh * 3].reshape(-1, gh, gw, 3)
+    left, right = np.zeros(len(fr)), np.zeros(len(fr))
+    for i in range(0, len(fr), step):
+        for x, y, w, h in det.detectMultiScale(cv2.cvtColor(fr[i], cv2.COLOR_RGB2GRAY), 1.1, 5, minSize=(18, 18)):
+            (left if x + w / 2 < gw / 2 else right)[i: i + step] += w * h
+    return left, right
+
+
+def avatar_card(frame, face):
+    """Head-and-hands crop of the rendered avatar frame as a rounded card with a white rim"""
+    fx, fy = face
+    cw, ch = 660, 890
+    x0, y0 = int(min(max(fx - cw / 2, 0), W - cw)), int(min(max(fy - 300, 0), H - ch))
+    card = frame.crop((x0, y0, x0 + cw, y0 + ch)).resize((CARD_W, CARD_H), Image.LANCZOS)
+    mask = Image.new("L", (CARD_W, CARD_H), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, CARD_W - 1, CARD_H - 1), radius=36, fill=255)
+    rim = Image.new("RGBA", (CARD_W + 12, CARD_H + 12), (0, 0, 0, 0))
+    ImageDraw.Draw(rim).rounded_rectangle((0, 0, CARD_W + 11, CARD_H + 11), radius=42, fill=(255, 255, 255, 240))
+    rim.paste(card, (6, 6), mask)
+    return rim
 
 
 def font_for(size, cache={}):
@@ -383,6 +491,19 @@ def render(a):
     light = Image.fromarray((255 * (1 - 0.55 * (((xx - W) / (W * 0.85)) ** 2 + ((yy - H) / (H * 0.5)) ** 2))).clip(70, 255).astype(np.uint8))
     black = Image.new("RGB", (W, H), 0)
     grain = [Image.fromarray(np.random.default_rng(i).integers(0, 255, (H // 2, W // 2), np.uint8)).resize((W, H)).convert("RGB") for i in range(4)]
+    brolls = {}  # shot index -> (clips, card x per frame)
+    for k, s in enumerate(shots):
+        if s["broll"]:
+            items = broll_items(s["broll"], Path(a.script).resolve().parent, (shots[k + 1]["t"] if k + 1 < len(shots) else n / FPS) - s["t"])
+            if s["pip"] == "auto" and all(it[4] for it in items):  # sides choreographed clip by clip
+                xs = pip_track(None, None, sides=[it[4] for it in items for _ in range(round(it[3] * FPS))])
+            elif s["pip"] != "auto":
+                xs = pip_track(None, None, sides=[s["pip"]] * round(sum(it[3] for it in items) * FPS + 1))
+            else:
+                xs = pip_track(*broll_people(items))
+            brolls[k] = (items, xs)
+            print(f"broll shot {k}: {len(items)} clip(s), card {'left' if brolls[k][1][0] < W / 2 else 'right'} first", flush=True)
+    dec, dec_k, foot = None, None, Image.new("RGB", (W, H))
 
     enc = subprocess.Popen([ffmpeg(), "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS),
                             "-i", "-", "-i", mixed, "-map", "0:v", "-map", "1:a", "-af", "loudnorm=I=-14:TP=-1.0:LRA=11", "-ar", "48000", "-ac", "2",
@@ -469,6 +590,22 @@ def render(a):
         fx, fy = (pose["face"][0] - box[0]) * sc, (pose["face"][1] - box[1]) * sc
         fx, fy = int(min(max(fx, 0), W)), int(min(max(fy, 0), H))
         frame = Image.composite(frame, black, light.crop((W - fx, H - fy, 2 * W - fx, 2 * H - fy)))
+        if sh["broll"]:  # real footage on top, the talking avatar as a card on the side the people aren't
+            if dec_k != k:
+                if dec:
+                    dec.kill()
+                dec, dec_k = broll_proc(brolls[k][0], W, H, True), k
+            raw = dec.stdout.read(W * H * 3)
+            if len(raw) == W * H * 3:  # past the clip's last frame: hold it
+                foot = Image.frombytes("RGB", (W, H), raw)
+            card, xs = avatar_card(frame, (fx, fy)), brolls[k][1]
+            frame = foot.copy()
+            frame.paste(card, (round(xs[min(int(since), len(xs) - 1)]), CARD_Y), card)
+            if a.broll_credit and sh["credit"] != "off":
+                d = ImageDraw.Draw(frame)
+                l, top, r, bot = d.textbbox((40, 150), a.broll_credit, font=font_for(28), anchor="ls")
+                d.rounded_rectangle((l - 14, top - 10, r + 14, bot + 10), radius=10, fill=(0, 0, 0))
+                d.text((40, 150), a.broll_credit, font=font_for(28), fill="white", anchor="ls")
         if sh["look"] == "cam":
             frame = Image.blend(Image.blend(frame, frame.convert("L").convert("RGB"), 0.3), grain[i % 4], 0.07)
         goal = min(H, W / ASPECTS[sh["aspect"]])
@@ -491,6 +628,8 @@ def render(a):
         enc.stdin.write(frame.tobytes())
         if i % (FPS * 5) == 0:
             print(f"frame {i}/{n}", flush=True)
+    if dec:
+        dec.kill()
     enc.stdin.close()
     if enc.wait():
         sys.exit("ffmpeg encode failed")
@@ -507,6 +646,21 @@ def selftest():
     assert [(s["text"], s["tone"], s["pause"]) for s in segs] == [("I am A J.", "hype", 1.0), ("Hi", "sarcastic", 0.0), ("there", "sarcastic", 0.0)], segs
     assert segs[1]["marks"] == [("shot", ["frame=cu", "move=ecu"]), ("sfx", ["boom"])] and segs[2]["marks"] == [("drop", [])], segs
     assert says == [(["A", "J"], "AJ")]
+    busy, calm = np.full(90, 9.0), np.full(90, 1.0)  # people move on the left, then on the right
+    xs = pip_track(np.r_[busy, calm], np.r_[calm, busy])
+    assert xs[0] == W - 24 - CARD_W and abs(xs[80] - xs[0]) < 1 and abs(xs[-1] - 24) < 2, (xs[0], xs[80], xs[-1])  # card right, then slides left
+    assert pip_track(busy, calm, "right")[0] == W - 24 - CARD_W
+    sl = pip_track(None, None, sides=["right"] * 10 + ["left"] * 30)
+    assert sl[0] == W - 24 - CARD_W and sl[12] > 300 and abs(sl[-1] - 24) < 2, sl  # pinned sides slide, not jump
+    here = Path(__file__)
+    it = broll_items(f"{here.name}@3@0.6@1.5@left,{here.name}@9@right", here.parent, 4.0)
+    assert [x[1:] for x in it] == [(3.0, 0.6, 1.5, "left"), (9.0, 0.5, 2.5, "right")], it
+    import tempfile  # a seeked 24 fps clip chain must give exactly the frames asked for (cuts landed early, 2026-12-24)
+    with tempfile.TemporaryDirectory() as td:
+        src = Path(td) / "t.mp4"
+        subprocess.run([ffmpeg(), "-v", "error", "-f", "lavfi", "-i", "testsrc=rate=24:size=192x108:duration=4", str(src)], check=True)
+        got = len(broll_proc([(src, 0.7, 0.5, 0.73, None), (src, 2.1, 0.5, 0.9, None)], 32, 18, False).stdout.read()) // (32 * 18 * 3)
+        assert got == round(0.73 * FPS) + round(0.9 * FPS), got
     h = parse("A. [shot pose=x] [hold 2] B.")[0]
     assert [(g["text"], g["pause"], bool(g.get("silent"))) for g in h] == [("A.", 0.0, False), ("", 2.0, True), ("B.", 0.0, False)], h
     assert h[1]["marks"] == [("shot", ["pose=x"])] and h[2]["marks"] == [], h
@@ -532,6 +686,7 @@ if __name__ == "__main__":
     p.add_argument("--music", help="background music file")
     p.add_argument("--engine", choices=["auto", "chatterbox", "edge"], default="auto", help="voice engine: cloned Chatterbox (slow, natural moods), edge-tts, or auto = Chatterbox when set up")
     p.add_argument("--voice", default="en-US-AndrewNeural", help="edge-tts voice (engine edge)")
+    p.add_argument("--broll-credit", default="", help="label on real footage, e.g. 'TRAILER: <STUDIO>'")
     p.add_argument("--dry", action="store_true", help="only make the voice and print its length (for tuning script length)")
     p.add_argument("--selftest", action="store_true")
     a = p.parse_args()
