@@ -22,7 +22,9 @@ Claude develops the script, directs the shots, renders, checks the frames, fixes
 - **Captions:** bold word-by-word captions with a highlighted active word, and giant tilted words for emphasis.
 - **Sound design:** the music ducks under speech, plus drops, booms, whooshes, risers and record scratches (all synthesized).
 - **Export:** 1080×1920, 30 fps, H.264 High, AAC 384k, −14 LUFS, valid for both Shorts and Reels.
-- **Metadata and publishing:** title, description, tags, category, Instagram caption and cover frame, published at the same daily slot.
+- **Follow cards:** over your sign-off, an Instagram-style card pops up and a finger taps Follow, then a YouTube-style card replaces it and the finger taps Subscribe and the bell, which rings. Your handles and your own avatar, no logos.
+- **Checks before you watch it:** a pitch check flags any line whose voice stands out from the rest.
+- **Metadata and publishing:** title, description and tags built from YouTube's own search suggestions, category, Instagram caption and cover frame, published at the same daily slot.
 
 ## Requirements
 

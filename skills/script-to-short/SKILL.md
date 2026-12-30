@@ -13,6 +13,7 @@ This skill chains **anime-talking-short** (screenplay tags, assets, render), **y
 REPO={{REPO}}
 PY={{PY}}
 R=$REPO/skills/anime-talking-short/scripts/render.py
+SC=$REPO/skills/script-to-short/scripts   # follow_cards.py, voice_outliers.py
 UP="$PY $REPO/skills/youtube-upload/scripts/upload.py"
 IG="$PY $REPO/skills/instagram-upload/scripts/upload.py"
 FF=$($PY -c "import imageio_ffmpeg;print(imageio_ffmpeg.get_ffmpeg_exe())")
@@ -48,7 +49,7 @@ If `config.json` is missing or still has the example values, stop and tell the u
    - **Emphasis:** 6–10 `*emphasis*` punch-ins.
    - **Transitions:** about 4, each with a reason.
    - **Poses:** chosen by meaning.
-   - **Reveals:** letterbox for them. On a big-face pose use `frame=cu` without `move=ecu`, or the push-in cuts the eyes off in the 2.39 strip.
+   - **Reveals:** letterbox for them. On a big-face pose use `frame=cu` without `move=ecu`, or the push-in cuts the eyes off in the 2.39 strip. For the same reason, no `*emphasis*` word on a 2.39 line: its punch-in crops the eyes out too.
    - **Moods:** tag every line with the emotion the user wants and avoid long runs in one tone: `[excited]`/`[elated]` for high-pitched joy, `[relaxed]`, `[tired]`, `[exhausted]`, `[bored]` for a flat drawl, `[sarcastic]`, `[hype]`, `[normal]`. Map the user's bracketed hints such as `(high pitch)` or `(boring)` to these.
    - **Names:** only use pose and set names that exist in `$REPO/my/built/`.
 
@@ -71,22 +72,29 @@ If `config.json` is missing or still has the example values, stop and tell the u
      - nothing is black or broken
    - **Mouth:** tile 12 consecutive close-up frames and check that the mouth opens on the speech. Correlating the timeline's mouth-open frames with the final audio's loudness should give a best lag of 0.
    - **Integrity:** after every render, `$FF -v error -i short.mp4 -f null -` must print nothing. Only a full decode catches a half-written file.
+   - **Pitch match:** `$PY $SC/voice_outliers.py .` prints each line's median pitch from `short/voice.wav` and marks an OUTLIER beyond 1.6x or under 0.65x the median line. A line regenerated on its own follows its mood tag literally (an `[excited]` retake came out at 250 Hz among lines at 109–203 Hz and sounded like someone else), so regenerate an outlier in its neighbours' mood before the user watches.
    - **Fixing:** fix the screenplay tags first. Change code only for real bugs, and run `--selftest` after any change to code.
+   - **Follow cards, last:** once the render is final, `$PY $SC/follow_cards.py .` lays two app-style cards over the sign-off (the shot where `creator_name` is spoken): an Instagram card where a finger taps **Follow** (→ Following), then a YouTube card where it taps **Subscribe** (→ Subscribed) and the **bell**, which rings. Both go in the one `short.mp4`; handles come from `config.json`, the avatar from `my/sheet.png` and its calibration. It needs `instagram_account` set (it skips itself otherwise), re-encodes with the renderer's settings, copies the audio untouched, and replaces `short.mp4` only after a clean decode, the same duration and identical audio. The fresh render is kept as `short-clean.mp4`, so re-running it, or running it after a re-render, never stacks cards. Then look at `checks/cards.png`: the card (y 186–336, x 340–1040) must miss the face, the hair and anything in the set; move it with `--y` or `--start` if not.
 
 6. **Marketing metadata.** Write `meta.json` with `title`, `description`, `tags`, `category`, `publish_at` and `ig_caption`.
-   - **Title:** 40–70 characters, ending in ` #Shorts`. Lead with the hook or curiosity gap, main keyword early, no profanity (it limits reach), and no promise the video doesn't keep.
+   - **Keywords first, from real searches:** pull YouTube's own autocomplete (no login needed) for each person and thing the video names, before writing the title or tags. Set `gl` to the audience's country:
+     ```bash
+     for q in "<topic>" "<topic> review" "<person> new movie"; do curl -s "https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&hl=en&gl=IN&q=${q// /+}"; echo; done
+     ```
+     Use the suggestions the video actually answers, with every searched spelling of a name; skip demanded phrases it doesn't keep (people searching "<film> trailer" before a trailer exists). The title and description line 1 carry search; tags weigh little.
+   - **Title:** 40–70 characters, no ` #Shorts` suffix (it eats title space, and any vertical video under 3 minutes is a Short anyway; `#Shorts` goes in the description). Lead with the hook or curiosity gap and the top autocomplete phrase the video covers, no profanity (it limits reach), and no promise the video doesn't keep.
    - **Description:**
-     - Line 1: the hook with the search keyword.
-     - Line 2: "Follow <youtube_channel> for a new one every day."
+     - Line 1: the hook with the search keyword and every name in its searched spellings.
+     - Line 2: "Follow <youtube_channel> and hit the 🔔 for a new one every day." (it matches the follow cards)
      - A blank line.
      - Then 3–5 hashtags: `#Shorts`, 2–3 for the topic and 1 for the niche.
-   - **Tags:** 8–12 tags (topic phrase, variants, channel name, creator name), under 500 characters.
+   - **Tags:** every hashtag on either platform as words, the title's keyword, the autocomplete phrases and name spellings, then channel name and creator name; usually 15–25, under YouTube's 500 characters (it counts commas and the quotes around a tag with spaces).
    - **Category:** `23` Comedy, `24` Entertainment, `22` People & Blogs or `27` Education.
    - **Publish slot:** `publish_at` is today at `publish_time` with `utc_offset`, because the same time every day beats picking the perfect hour. If that time has already passed, use `null` and publish now. If the user asks to publish "now", do that and skip the slot. Ask early if it is unclear: the YouTube uploader can't change a scheduled video afterwards (see step 8).
-   - **ig_caption:** write it as UTF-8 (emoji are fine, but don't print them in a Windows console). The hook line, 1–2 lines of context, a comment prompt ("Comment your pick 👇 and I'll read every single one."), "Follow for a new one every day.", then **at most 5 hashtags**.
+   - **ig_caption:** write it as UTF-8 (emoji are fine, but don't print them in a Windows console). The hook line, 1–2 lines of context, a comment prompt ("Comment your pick 👇 and I'll read every single one."), "Follow + turn on notifications 🔔 for a new one every day.", then **at most 5 hashtags**.
 
 7. **Instagram kit,** in `$REPO/reels/`:
-   - **Video:** `<date>-<slug>.mp4`.
+   - **Video:** `<date>-<slug>.mp4` (after the follow cards).
    - **Caption:** `<date>-<slug>.txt` with `ig_caption`.
    - **Cover:** `<date>-<slug>-cover.jpg`, the strongest close-up with a giant emphasis caption, taken with `$FF -ss <t> -i short.mp4 -frames:v 1 -q:v 2 cover.jpg`. Keep `t` in ms for Instagram.
 

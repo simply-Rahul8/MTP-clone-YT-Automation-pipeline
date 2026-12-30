@@ -47,7 +47,7 @@ These are listed at the top of render.py. Any tag except pause and tone starts a
 - **Coverage like a two-camera shoot:** alternate an A-cam (`med`, centred, normal lens) with a B-cam (`cu`, `side=left|right`, `lens=tele`). Flip the side between consecutive B-cam shots. Use `ecu` plus `lens=tele` for the sharpest beats.
 - **Opening:** start with `in=fade focus=pull` on `frame=wide move=med`, which is the "normal shot to portrait shot" move. Then cut to `cu` on the hook.
 - **Delivery and camera together:** sarcastic lines get `[sarcastic]` plus `ecu` or `tilt=±4–6`, often with `[sfx scratch]` right before. Hype lines get `[hype]` plus `point` or `explain` poses and a `whip` or `zoom`.
-- **Reveals:** a name or punchline gets `[sfx riser]`, then `aspect=2.39` on `cu move=ecu`, then `[pause]`, then `[drop]` before the next line.
+- **Reveals:** a name or punchline gets `[sfx riser]`, then `aspect=2.39` on `cu move=ecu`, then `[pause]`, then `[drop]` before the next line. On a big-face pose drop the `move=ecu` (the push-in cuts the eyes off), and never put an `*emphasis*` word in a 2.39 line: its punch-in crops the eyes out of the strip.
 - **Talking about filming:** use `look=cam aspect=4:3`. Reset with `look=clean aspect=9:16` afterwards.
 - **Poses:** pick each shot's pose for meaning, never at random:
 
