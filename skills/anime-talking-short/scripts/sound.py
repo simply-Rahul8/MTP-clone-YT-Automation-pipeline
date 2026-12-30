@@ -109,32 +109,53 @@ SFX = {"whoosh": whoosh, "boom": boom, "riser": riser, "hit": hit, "pop": pop, "
 ENDS_AT_MARK = {"riser"}  # build-ups finish on the beat instead of starting on it
 
 
-def mix(ff, voice_wav, music, events, drops, out_wav, seconds):
-    """voice_wav: dry voice; events: [(t, sfx name)]; drops: [(start, end)] music muted, slams back at end."""
+def mix(ff, voice_wav, music, events, drops, out_wav, seconds, clips=()):
+    """voice_wav: dry voice; events: [(t, sfx name)]; drops: [(start, end)] music muted, slams back at end;
+    clips: [(start, end, file, offset, level)] a shot's own source audio (a film's song): it replaces the music there,
+    dips under speech and plays in the pauses at `level` x the speech loudness."""
     n = int(seconds * SR)
     v = decode(ff, voice_wav, VOICE_CHAIN)[:n]
     v = np.pad(v, ((0, n - len(v)), (0, 0)))
     bus = v.copy()
+    # sidechain envelope: 0 in the gaps, 1 under speech (10 ms frames, fast attack, slow release)
+    fr = SR // 100
+    lvl = np.sqrt((np.pad(v[:, 0], (0, -n % fr)).reshape(-1, fr) ** 2).mean(1))
+    speaking = np.clip(lvl / (np.percentile(lvl, 90) + 1e-9) * 3, 0, 1)
+    g, out = 0.0, np.empty_like(speaking)
+    for i, s in enumerate(speaking):
+        g += (s - g) * (0.5 if s > g else 0.04)
+        out[i] = g
+    duck = np.repeat(out, fr)[:n]
 
     if music:
         m = decode(ff, music)
         m = np.tile(m, (n // len(m) + 1, 1))[:n]
-        # sidechain duck: music sits up in the gaps, dips under speech (10 ms frames, fast attack, slow release)
-        fr = SR // 100
-        lvl = np.sqrt((np.pad(v[:, 0], (0, -n % fr)).reshape(-1, fr) ** 2).mean(1))
-        speaking = np.clip(lvl / (np.percentile(lvl, 90) + 1e-9) * 3, 0, 1)
-        g, out = 0.0, np.empty_like(speaking)
-        for i, s in enumerate(speaking):
-            g += (s - g) * (0.5 if s > g else 0.04)
-            out[i] = g
-        gain = np.repeat(0.34 - 0.24 * out, fr)[:n]
+        gain = 0.34 - 0.24 * duck  # music sits up in the gaps, dips under speech
         for a, b in drops:  # 60 ms fade out, hard back in
             i, j = int(a * SR), int(b * SR)
             fade = min(int(0.06 * SR), max(j - i, 1))
             gain[i:i + fade] *= np.linspace(1, 0, fade)
             gain[i + fade:j] = 0
             events = events + [(b, "boom")]
+        for a, b, *_ in clips:  # the clip's own audio takes the bed's place, with 0.25 s crossfades
+            i, j, f = int(a * SR), min(int(b * SR), n), int(0.25 * SR)
+            gain[max(i - f, 0):i] *= np.linspace(1, 0, i - max(i - f, 0))
+            gain[i:j] = 0
+            gain[j:j + f] *= np.linspace(0, 1, len(gain[j:j + f]))
         bus += m * gain[:, None]
+
+    talk = v[duck > 0.5]
+    speech = np.sqrt((talk ** 2).mean()) if len(talk) else 0.1
+    for a, b, path, off, level in clips:
+        i = int(a * SR)
+        x = decode(ff, str(path), f"atrim=start={off}:duration={b - a:.3f},asetpts=PTS-STARTPTS")[:max(n - i, 0)]
+        if not len(x):
+            continue
+        x = x / (np.sqrt((x ** 2).mean()) + 1e-9) * speech * level
+        k, fi, fo = len(x), min(int(0.08 * SR), len(x) // 2), min(int(0.3 * SR), len(x) // 2)
+        ramp = np.ones(k)
+        ramp[:fi], ramp[k - fo:] = np.linspace(0, 1, fi), np.linspace(1, 0, fo)
+        bus[i:i + k] += x * ((1 - 0.75 * duck[i:i + k]) * ramp)[:, None]
 
     for t, name in events:
         x = SFX[name]()

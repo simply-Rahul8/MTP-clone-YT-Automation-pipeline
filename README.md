@@ -21,10 +21,11 @@ Claude develops the script, directs the shots, renders, checks the frames, fixes
 - **Edit:** hard cuts with a few motivated transitions (whip, zoom, glitch, fade).
 - **Captions:** bold word-by-word captions with a highlighted active word, and giant tilted words for emphasis.
 - **Sound design:** the music ducks under speech, plus drops, booms, whooshes, risers and record scratches (all synthesized).
+- **Song moments:** a film's song or teaser BGM can play on its own at full volume over the film's footage (`sound=` on a silent `[hold]` shot), then the character talks again; `song_hook.py` finds the chorus and the loudest stretch to cut.
 - **Export:** 1080×1920, 30 fps, H.264 High, AAC 384k, −14 LUFS, valid for both Shorts and Reels.
 - **Follow cards:** over your sign-off, an Instagram-style card pops up and a finger taps Follow, then a YouTube-style card replaces it and the finger taps Subscribe and the bell, which rings. Your handles and your own avatar, no logos.
 - **Checks before you watch it:** a pitch check flags any line whose voice stands out from the rest.
-- **Metadata and publishing:** title, description and tags built from YouTube's own search suggestions, category, Instagram caption and cover frame, published at the same daily slot.
+- **Metadata and publishing:** title, description and tags built from YouTube's own search suggestions (a `keywords` list in meta.json: every phrase becomes a tag, the top one leads the title, description and caption), category, Instagram caption and cover frame, published at the same daily slot.
 
 ## Requirements
 

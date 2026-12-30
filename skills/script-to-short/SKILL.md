@@ -13,7 +13,7 @@ This skill chains **anime-talking-short** (screenplay tags, assets, render), **y
 REPO={{REPO}}
 PY={{PY}}
 R=$REPO/skills/anime-talking-short/scripts/render.py
-SC=$REPO/skills/script-to-short/scripts   # follow_cards.py, voice_outliers.py
+SC=$REPO/skills/script-to-short/scripts   # follow_cards.py, voice_outliers.py, song_hook.py
 UP="$PY $REPO/skills/youtube-upload/scripts/upload.py"
 IG="$PY $REPO/skills/instagram-upload/scripts/upload.py"
 FF=$($PY -c "import imageio_ffmpeg;print(imageio_ffmpeg.get_ffmpeg_exe())")
@@ -52,6 +52,14 @@ If `config.json` is missing or still has the example values, stop and tell the u
    - **Reveals:** letterbox for them. On a big-face pose use `frame=cu` without `move=ecu`, or the push-in cuts the eyes off in the 2.39 strip. For the same reason, no `*emphasis*` word on a 2.39 line: its punch-in crops the eyes out too.
    - **Moods:** tag every line with the emotion the user wants and avoid long runs in one tone: `[excited]`/`[elated]` for high-pitched joy, `[relaxed]`, `[tired]`, `[exhausted]`, `[bored]` for a flat drawl, `[sarcastic]`, `[hype]`, `[normal]`. Map the user's bracketed hints such as `(high pitch)` or `(boring)` to these.
    - **Names:** only use pose and set names that exist in `$REPO/my/built/`.
+   - **Playing a song bit:** when the user wants a film's song or viral BGM heard, give it its own moment instead of talking over it: a line that names it, a silent beat where it plays alone at full level over the film's footage, then the punchline:
+     ```
+     [shot frame=cu pose=think side=right lens=tele] [relaxed] And <song name>?
+     [shot frame=med pose=rest pip=right broll=<clips> sound=broll/src/song.m4a@155.0@1.4 credit=<LABEL_NAME>] [hold 3.4]
+     [shot frame=cu pose=thumbsup side=left lens=tele] [relaxed] Still on *loop*.
+     ```
+     `sound=<file>@<start>[@<level>]` replaces the music bed for that shot; on a `[hold]` nothing ducks it (level 1.4 measured about -16 dB RMS against speech at -17, peaks -3.4 dBFS). Two ~3.4 s moments fit a 58 s Short. Find the cut with `<lab>/.venv python $SC/song_hook.py <audio> --skip 4` (the chorus by repetition and the loudest stretch; whisper can't find a hook line inside a mixed song in another language); some labels' lyrical videos open with a short ad, so skip it. Download only the song's audio (`yt-dlp -f 140`) from the label's verified channel, ask the user first, and name the risk: label audio almost always gets a YouTube Content ID claim (ad money to the label, or blocked in some countries), and Instagram may mute it. Measure the hold's loudness against a speech line in the final mp4. Cues for b-roll clips inside a hold are offsets from the shot start, since there are no words to cut on.
+   - **Years and numbers:** a TTS voice can say the wrong year (one said "2026" for "twenty twenty-seven"; a forced aligner hides it, because it maps the script's own words onto the audio). Run an independent whisper on any line with a year or number, or phrase it without the number ("from January first") and let an official poster show the year.
 
 3. **Assets.** Reuse first. Generate new art only when the script truly needs it (a topic-specific set or a missing gesture). Follow the prompt rules in anime-talking-short ("Assets"), save into `$REPO/my/poses|backgrounds/`, rebuild, and check the importer's mouth scores (below 0.45 means no lip-sync for that pose).
 
@@ -76,12 +84,13 @@ If `config.json` is missing or still has the example values, stop and tell the u
    - **Fixing:** fix the screenplay tags first. Change code only for real bugs, and run `--selftest` after any change to code.
    - **Follow cards, last:** once the render is final, `$PY $SC/follow_cards.py .` lays two app-style cards over the sign-off (the shot where `creator_name` is spoken): an Instagram card where a finger taps **Follow** (→ Following), then a YouTube card where it taps **Subscribe** (→ Subscribed) and the **bell**, which rings. Both go in the one `short.mp4`; handles come from `config.json`, the avatar from `my/sheet.png` and its calibration. It needs `instagram_account` set (it skips itself otherwise), re-encodes with the renderer's settings, copies the audio untouched, and replaces `short.mp4` only after a clean decode, the same duration and identical audio. The fresh render is kept as `short-clean.mp4`, so re-running it, or running it after a re-render, never stacks cards. Then look at `checks/cards.png`: the card (y 186–336, x 340–1040) must miss the face, the hair and anything in the set; move it with `--y` or `--start` if not.
 
-6. **Marketing metadata.** Write `meta.json` with `title`, `description`, `tags`, `category`, `publish_at` and `ig_caption`.
+6. **Marketing metadata.** Write `meta.json` with `title`, `description`, `tags`, `keywords`, `category`, `publish_at` and `ig_caption`.
    - **Keywords first, from real searches:** pull YouTube's own autocomplete (no login needed) for each person and thing the video names, before writing the title or tags. Set `gl` to the audience's country:
      ```bash
      for q in "<topic>" "<topic> review" "<person> new movie"; do curl -s "https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&hl=en&gl=IN&q=${q// /+}"; echo; done
      ```
      Use the suggestions the video actually answers, with every searched spelling of a name; skip demanded phrases it doesn't keep (people searching "<film> trailer" before a trailer exists). The title and description line 1 carry search; tags weigh little.
+   - **Keywords while posting:** write the searched phrases the video answers into `meta.json` as `"keywords"`, top one first (e.g. `"<film>", "<song> song", "<film> bgm", "<star> new movie", "<film> release date"`, plus the audience's own misspellings that autocomplete shows). Before uploading, check that every keyword is a YouTube tag and the top one sits in the title, description line 1 and the caption's hook line; put the rest in plain words in description line 1 and the caption (YouTube and Instagram search both read them). Drop a phrase the video doesn't answer (a "review" keyword on a video that isn't a review), and trim the weakest tags when the 500-character budget runs out.
    - **Title:** 40–70 characters, no ` #Shorts` suffix (it eats title space, and any vertical video under 3 minutes is a Short anyway; `#Shorts` goes in the description). Lead with the hook or curiosity gap and the top autocomplete phrase the video covers, no profanity (it limits reach), and no promise the video doesn't keep.
    - **Description:**
      - Line 1: the hook with the search keyword and every name in its searched spellings.

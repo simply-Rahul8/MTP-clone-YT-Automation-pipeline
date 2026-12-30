@@ -22,7 +22,12 @@ Screenplay markup. Tags other than pause/tone split the speech, so put them at s
                                   (clips chain; the last one fills the rest; paths are relative to the script), the
                                   talking avatar shrinks into a card on the side with fewer faces (OpenCV), sliding when people move;
                                   pip=left|right pins the card; label with --broll-credit (credit=off: no label on
-                                  that shot, e.g. an illustration that isn't the credited footage)"""
+                                  that shot, e.g. an illustration that isn't the credited footage; credit=SAREGAMA_TAMIL:
+                                  this shot's own label, underscores shown as spaces)
+  sound=<file>@<start>[@<level>]  the shot plays this file's audio from <start> (a film's song, a teaser BGM) in place of
+                                  the music, at <level> (default 0.8) x the speech loudness, dipping under any speech; on a
+                                  [shot ... sound=...] [hold 3.4] beat it plays alone at full level (1.4): name the song,
+                                  let it play, then the next line"""
 import argparse, asyncio, bisect, json, math, re, shutil, subprocess, sys, wave
 from pathlib import Path
 
@@ -48,7 +53,7 @@ FACE_SHARE = {"wide": 0, "med": 0.3, "cu": 0.55, "ecu": 0.85}  # face width as a
 FACE_DROP = {"wide": 0, "med": 0.9, "cu": 0.2, "ecu": 0.05}    # frame centre below the face centre, in face widths
 ASPECTS = {"9:16": 9 / 16, "4:5": 4 / 5, "1:1": 1.0, "4:3": 4 / 3, "2.39": 2.39}
 TRANSITIONS = {"cut", "whip", "zoom", "glitch", "fade"}
-PER_SHOT = {"move": None, "tilt": 0.0, "in": "cut", "side": "center", "lens": "normal", "focus": "none", "broll": None, "pip": "auto", "credit": None}
+PER_SHOT = {"move": None, "tilt": 0.0, "in": "cut", "side": "center", "lens": "normal", "focus": "none", "broll": None, "pip": "auto", "credit": None, "sound": None}
 BROLL_H = 1290                       # footage block height; captions stay below it
 CARD_W, CARD_H, CARD_Y = 400, 540, 720  # the avatar card inside the footage block
 REPO = Path(__file__).resolve().parents[3]
@@ -236,7 +241,8 @@ def plan(segs, cuts, poses, bgs):
                 base = {**base, **{key: kv[key] for key in base if key in kv}}
                 shots.append({**base, "move": kv.get("move"), "tilt": float(kv.get("tilt", 0)), "in": kv.get("in", "cut"),
                               "side": kv.get("side", "center"), "lens": kv.get("lens", "normal"), "focus": kv.get("focus", "none"),
-                              "broll": kv.get("broll"), "pip": kv.get("pip", "auto"), "credit": kv.get("credit"), "t": seg["t"]})
+                              "broll": kv.get("broll"), "pip": kv.get("pip", "auto"), "credit": kv.get("credit"), "sound": kv.get("sound"),
+                              "t": seg["t"]})
                 bad = set(kv) - set(shots[-1])
             elif name == "sfx":
                 events += [(seg["t"], s) for s in args]
@@ -485,7 +491,15 @@ def render(a):
     cue_t, starts, shot_t = [c[0] for c in cues], [c[0][0] for c in chunks], [s["t"] for s in shots]
     n = int(seconds * FPS)
     mixed = str(work / "mix.wav")
-    sound.mix(ffmpeg(), wav, a.music, events, drops, mixed, n / FPS)
+    clips = []  # (start, end, file, offset, level) of each shot's own sound
+    for k, s in enumerate(shots):
+        if s["sound"]:
+            f, off, *lv = s["sound"].split("@")
+            src = Path(a.script).resolve().parent / f
+            if not src.exists():
+                sys.exit(f"sound file not found: {src}")
+            clips.append((s["t"], shots[k + 1]["t"] if k + 1 < len(shots) else n / FPS, src, float(off), float(lv[0]) if lv else 0.8))
+    sound.mix(ffmpeg(), wav, a.music, events, drops, mixed, n / FPS, clips)
 
     yy, xx = np.mgrid[0:2 * H, 0:2 * W]
     light = Image.fromarray((255 * (1 - 0.55 * (((xx - W) / (W * 0.85)) ** 2 + ((yy - H) / (H * 0.5)) ** 2))).clip(70, 255).astype(np.uint8))
@@ -601,11 +615,12 @@ def render(a):
             card, xs = avatar_card(frame, (fx, fy)), brolls[k][1]
             frame = foot.copy()
             frame.paste(card, (round(xs[min(int(since), len(xs) - 1)]), CARD_Y), card)
-            if a.broll_credit and sh["credit"] != "off":
+            label = None if sh["credit"] == "off" else (sh["credit"] or "").replace("_", " ") or a.broll_credit
+            if label:
                 d = ImageDraw.Draw(frame)
-                l, top, r, bot = d.textbbox((40, 150), a.broll_credit, font=font_for(28), anchor="ls")
+                l, top, r, bot = d.textbbox((40, 150), label, font=font_for(28), anchor="ls")
                 d.rounded_rectangle((l - 14, top - 10, r + 14, bot + 10), radius=10, fill=(0, 0, 0))
-                d.text((40, 150), a.broll_credit, font=font_for(28), fill="white", anchor="ls")
+                d.text((40, 150), label, font=font_for(28), fill="white", anchor="ls")
         if sh["look"] == "cam":
             frame = Image.blend(Image.blend(frame, frame.convert("L").convert("RGB"), 0.3), grain[i % 4], 0.07)
         goal = min(H, W / ASPECTS[sh["aspect"]])
@@ -661,6 +676,14 @@ def selftest():
         subprocess.run([ffmpeg(), "-v", "error", "-f", "lavfi", "-i", "testsrc=rate=24:size=192x108:duration=4", str(src)], check=True)
         got = len(broll_proc([(src, 0.7, 0.5, 0.73, None), (src, 2.1, 0.5, 0.9, None)], 32, 18, False).stdout.read()) // (32 * 18 * 3)
         assert got == round(0.73 * FPS) + round(0.9 * FPS), got
+        vw, cw, mw = (str(Path(td) / x) for x in ("v.wav", "c.wav", "m.wav"))  # voice for 1 s then a 1 s pause; a song clip
+        subprocess.run([ffmpeg(), "-v", "error", "-f", "lavfi", "-i", "sine=f=220:d=1", "-af", "apad=pad_dur=1", vw], check=True)
+        subprocess.run([ffmpeg(), "-v", "error", "-f", "lavfi", "-i", "sine=f=880:d=4", cw], check=True)
+        sound.mix(ffmpeg(), vw, None, [], [], mw, 2.0, [(0.0, 2.0, cw, 1.5, 0.8)])
+        with wave.open(mw) as f:
+            y = np.frombuffer(f.readframes(f.getnframes()), "<i2")[::2] / 32768
+        tone = lambda a, b: abs(np.exp(-2j * np.pi * 880 * np.arange(int(a * 48000), int(b * 48000)) / 48000) @ y[int(a * 48000):int(b * 48000)])
+        assert tone(1.2, 1.6) > 3 * tone(0.3, 0.7) > 0, (tone(1.2, 1.6), tone(0.3, 0.7))  # the song dips under speech, swells in the pause
     h = parse("A. [shot pose=x] [hold 2] B.")[0]
     assert [(g["text"], g["pause"], bool(g.get("silent"))) for g in h] == [("A.", 0.0, False), ("", 2.0, True), ("B.", 0.0, False)], h
     assert h[1]["marks"] == [("shot", ["pose=x"])] and h[2]["marks"] == [], h

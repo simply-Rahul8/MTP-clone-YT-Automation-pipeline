@@ -29,6 +29,7 @@ These are listed at the top of render.py. Any tag except pause and tone starts a
 | `[sfx whoosh boom riser hit pop tick scratch glitch beep]` | Sound at the next sentence. A riser ends there instead of starting there. |
 | `[drop]` | The music cuts out in the gap before the next sentence and slams back with a boom. |
 | `*word*` | Emphasis: a giant tilted accent caption for that word, and a camera punch-in held to the end of the sentence. Use 6–10 per minute, on the word that carries the joke or the point. |
+| `broll=…` `credit=…` `sound=<file>@<start>[@<level>]` (shot keys) | Real footage on top with the avatar as a card (see render.py's docstring). `credit=LABEL_NAME` labels that shot (underscores = spaces; `off` = none). `sound=` plays the file's audio (a film song, a teaser BGM) from `<start>` for the whole shot in place of the music: it dips under speech, and on a `[hold N]` beat it plays alone at `<level>` (default 0.8; 1.4 for a full-volume song moment) × the speech loudness, with 0.25 s crossfades to the bed. |
 
 **Shot values:**
 - `frame` / `move`: `wide`, `med` (chest up), `cu` (face), `ecu` (eyes to mouth). `move` pushes the camera from `frame` to that size over the shot.
